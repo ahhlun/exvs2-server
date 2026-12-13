@@ -325,11 +325,15 @@ public class OnlineMatchingConfigurations
     /// to other servers for this many seconds. It still matches on its own server at once and keeps searching: no CPU fill, no long wait.
     /// The memory is per cab (serial + public address). 0 = off.</summary>
     public double TeamCrossHoldSeconds { get; set; } = 30;
-    /// <summary>[2026-12-12 pair re-entry hold] A cab that was just on a human team in its last room and now searches alone with a CPU
-    /// partner (the team broke up after the match) is held for at most this many seconds until its teammate's search arrives, instead of
-    /// being placed at once in a room with that CPU partner. The hold ends the moment the teammate enters or after this many seconds, so
-    /// nobody waits longer than this. 0 = off.</summary>
+    /// <summary>Legacy first-cab matching/export hold after a previous intact human team (0 = off).
+    /// Does not reconstruct a team or suppress the CPU-partner cancellation timer. Default remains 6.</summary>
     public double PairReentryHoldSeconds { get; set; } = 6;
+    /// <summary>Experimental local reconstruction of an exact previous human team from two CPU-partner entries.
+    /// Default false: game acceptance of this roster transition requires a controlled cabinet test.</summary>
+    public bool PairReunionEnabled { get; set; }
+    /// <summary>One-shot window from the first accepted broken-team re-entry, only when PairReunionEnabled.
+    /// Suppresses CPU-partner cancellation while eligible, but not matching/stale timeouts. Default 15; 0 disables reunion.</summary>
+    public double PairReunionWindowSeconds { get; set; } = 15;
     /// <summary>[2026-12-07] Log one ROOM-FAIL line per failed room with each local cab's game port, the STUN-observed port and
     /// the Client's router port mapping (state words and port numbers only; no IPs). Logging only.</summary>
     public bool LogRoomFailNet { get; set; } = true;

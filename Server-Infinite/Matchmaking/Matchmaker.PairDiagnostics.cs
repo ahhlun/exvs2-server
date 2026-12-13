@@ -92,6 +92,10 @@ public sealed partial class Matchmaker
         fields["pair_never_cpu"] = PairNeverCpu;
         fields["hold_pairs_without_cpu"] = HoldPairsWithoutCpu;
         fields["no_cpu_partner"] = NoCpuPartner;
+        fields["pair_reunion_enabled"] = PairReunionEnabled;
+        fields["pair_reunion_window_s"] = DiagSeconds(PairReunionWindowSeconds);
+        fields["pair_reentry_hold_s"] = DiagSeconds(PairReentryHoldSeconds);
+        fields["cpu_partner_cancel_s"] = DiagSeconds(CpuPartnerCancelSeconds);
         fields["continue_policy"] = ContinuePairMode.ToString();
         fields["continue_scope"] = ContinuePairScope.ToString();
         fields["continue_seconds"] = DiagSeconds(ContinuePairSeconds);
