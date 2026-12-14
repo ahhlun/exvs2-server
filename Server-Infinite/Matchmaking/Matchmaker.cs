@@ -694,7 +694,7 @@ public sealed partial class Matchmaker
                 Log?.Invoke($"PRACTICE-CPU-BATTLE nodes=[{string.Join(",", humanIds)}] room={roomId} apply={t.ApplyId} " +
                             $"for={nodeId} humans=2 cpu=2 rewritten={rewritten}");
             }
-            return new PracticeCpuBattle(roomId, t.ApplyId, list);
+            return new PracticeCpuBattle(roomId, ApplyFor(t, nodeId), list);
         }
     }
 
@@ -1347,6 +1347,7 @@ public sealed partial class Matchmaker
                     DiagUnit("entry-guard", "EntryMatching", "node-owned-by-other-cabinet", t, now, e.Myclient.NodeId);
                     return ErrorCode.ErrDuplicateEntry;
                 }
+            if (TryResumeReunion(t, now, out var reunionCode)) return reunionCode;
             // load test 2026-11-13: a repeated EntryMatching (same node, same apply_id) that arrives after the
             // unit was matched used to queue a second unit -> the cabinet was put into two rooms.
             // online tag 2026-11-13: same world too, so a leader whose team entry re-uses the node (and apply_id) of its
@@ -1449,6 +1450,7 @@ public sealed partial class Matchmaker
                 t.TagCodes = LookupTagCodes(am);   // holds _gate; LookupTagCodes must not lock it
             }
             NetEntry(e.Myclient, sourceIp, "entry");
+            NoteReunionEntry(t, now);
             if (NoCpuPartner && !t.OneOnOne && !t.Pair && t.HasCpuPartner)
                 (Warn ?? Log)?.Invoke($"NOCPU-WARN node={e.Myclient.NodeId} {t.WorldName} entry has a CPU partner (\"N\"): " +
                                       "never placed while NoCpuPartner is on (its results screen would hang); " +
@@ -1553,15 +1555,20 @@ public sealed partial class Matchmaker
                 Drop(t, now, reason: $"netcode check: {NetcodeGate.Code(gate)}");
                 return (ErrorCode.MatchCanceled, null, 0);
             }
-            if (t.Room == null) TryMatch(now);           // bands widen / fill timer runs with time
+            if (t.Room == null)
+            {
+                TryMatch(now);           // bands widen / fill timer runs with time
+                if (_byNode.TryGetValue(nodeId, out var current)) t = current;
+            }
             if (t.Room != null && RoomIsTornDown(t.Room))
                 t.Room = null;
             if (t.Room != null)
             {
                 MarkFetched(t.Room.RoomId);
                 NoteFetch(t.Room.RoomId, nodeId, now);
+                DiagReunionFetch(t, nodeId, now);
                 EvFetch(t, nodeId, now);
-                return (ErrorCode.Success, t.Room, t.ApplyId);
+                return (ErrorCode.Success, t.Room, ApplyFor(t, nodeId));
             }
             if (!_byNode.ContainsKey(nodeId))            // TryMatch dropped it (continue pair, no stand-in id): say so now
                 return (_ended.Remove(nodeId) ? ErrorCode.MatchCanceled : ErrorCode.ErrMatchNoentry, null, 0);
@@ -1580,7 +1587,7 @@ public sealed partial class Matchmaker
                 return (ErrorCode.MatchCanceled, null, 0);
             }
             if (NoCpuPartner && !PlaceCpuPartnerTeams && CpuPartnerCancelSeconds > 0 && !t.OneOnOne && !t.Pair && t.HasCpuPartner &&
-                now - t.Created >= CpuPartnerCancelSeconds)
+                now - t.Created >= CpuPartnerCancelSeconds && (!PairReunionEnabled || !HeldForTeammate(t, now)))
             {
                 Drop(t, now, reason: $"CPU-partner entry: never placed while NoCpuPartner is on, cancelled after " +
                                      $"{CpuPartnerCancelSeconds:0}s so the cabinet can re-enter solo");
@@ -1602,6 +1609,8 @@ public sealed partial class Matchmaker
         if (ForeignSource(nodeId, sourceIp, "cancel", now)) return;
         lock (_gate)
         {
+            if (_byNode.TryGetValue(nodeId, out var reunion) && _reunionApplies.TryGetValue(reunion, out _) &&
+                applyId != 0 && applyId != ApplyFor(reunion, nodeId)) return;
             if (!_byNode.TryGetValue(nodeId, out var t) || t.Room != null)
             {
                 if (t != null)
@@ -1614,6 +1623,7 @@ public sealed partial class Matchmaker
                         ["decision"] = "no-active-unit", ["cab"] = "unknown", ["session"] = DiagEpoch(nodeId),
                         ["role"] = "unknown",
                     }, now);
+                InvalidateReunion(nodeId);
                 // A cancel before any cabinet has fetched the room: dissolve it and put the others
                 // back in the search queue, so teammates never load a match with a cab that already left.
                 // Once anyone has CheckMatching'd the room, keep the existing cancel-after-match path.
@@ -1637,7 +1647,7 @@ public sealed partial class Matchmaker
                 DiagUnit("cancel", "CancelMatching", "ignored-old-apply", t, now, nodeId);
                 return;
             }
-            if (ShouldSwallowTeamUpCancel(t, now))
+            if (!_reunionApplies.TryGetValue(t, out _) && ShouldSwallowTeamUpCancel(t, now))
             {
                 DiagUnit("cancel", "CancelMatching", "ignored-cancel-grace", t, now, nodeId, once: true);
                 if (t.CancelGraceUntil <= 0)
@@ -2088,6 +2098,7 @@ public sealed partial class Matchmaker
 
     private void TryMatch(double now)
     {
+        TryReunitePairs(now);
         bool made;
         do
         {
@@ -3593,6 +3604,8 @@ public sealed partial class Matchmaker
     /// fixed pair) get MATCH_CANCELED on their next poll instead of ERR_MATCH_NOENTRY.</summary>
     private void Drop(Unit t, double? now = null, uint? except = null, string? reason = null)
     {
+        if (t.Room == null)
+            foreach (var n in t.NodeIds) InvalidateReunion(n);
         DiagDrop(t, now ?? t.LastSeen, reason);
         if (now != null) MaybeQuarantineDroppedDuo(t, now.Value, reason);
         if (reason != null && t.Room == null) StatusSearchEnded(t);

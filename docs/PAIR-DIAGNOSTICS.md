@@ -62,6 +62,9 @@ relay policy merely to obtain a trace.
 | `source-guard` | CheckMatching/CancelMatching refused by the existing source-binding guard; no source address is output. |
 | `check-transition` | First/changed CheckMatching answer: wait, room returned, canceled, no entry. Not each poll. A canceled/no-entry answer alone cannot identify its cause. |
 | `partner-wait` / `policy-guard` | Existing partner-wait threshold and human-only hold overriding CPU fallback, or actual continue-pair CPU fallback branch. Not evidence of a game-side timeout. |
+| `reunion` | Opt-in exact local previous-team opportunity: `holding` (attempt), `reunited`, `expired`, `ineligible` or `incompatible`. `previous_room`, `elapsed_s`, `window_s`, and `human_count` describe the bounded server decision. `prior_pair` uses a separate keyed previous-team domain (room + retained nodes); a reunited event also supplies the ordinary cabinet `pair` tag for assignment/fetch/result correlation. No raw identities are emitted. `reunited` is Unit/ticket synthesis, not game acceptance or battle success. |
+| `reunion-fetch` | `room-return-prepared` once per reconstructed poller; `both-room-fetch-requests` once both local members have requested the assigned room. This observes requests and prepared responses, not network delivery, partner-state acceptance or battle completion. |
+| `reunion-room-end` | `no-show`: existing room no-show logic dropped a room involving this reconstructed unit. No missing line proves success (the stream is best effort; with relay off a normal team leader fetch can count for its unit). |
 | `unit-end` / `seat-end` | Server stale/timeout/reentry/cancel/retention decisions, fixed safe reason labels and elapsed time. `other-server-drop`/`other-seat-end` means no more specific diagnostic label was available. |
 | `suppression-summary` | Diagnostic-only global event budget exhausted in the previous fixed window: suppressed log-attempt count, previous window start, attempted lines, 60-second window and 256-line limit. No request identities or payload fields. |
 
@@ -72,7 +75,8 @@ record establishes its incoming-request provenance. Timers use seconds:
 `elapsed_s`, `timeout_s`, optional `since_result_s`. Nonfinite values become null.
 Configuration snapshots include `pair_practice_search`, `pair_never_cpu`,
 `hold_pairs_without_cpu`, `no_cpu_partner`, `continue_policy`, `continue_scope`,
-`continue_seconds`, `continue_after_cpu_seconds`. These report policy, not a
+`continue_seconds`, `continue_after_cpu_seconds`, `pair_reunion_enabled`,
+`pair_reunion_window_s`, `pair_reentry_hold_s`, `cpu_partner_cancel_s`. These report policy, not a
 change to it: a configured CPU fallback does not imply it ran when human-only
 policy overrode it.
 
@@ -96,8 +100,10 @@ is weakly held. Correlation/deduplication can therefore reset after sustained
 churn. Records are best effort and unavailable before installation, without a
 sink, after sink failures, after restart, or outside retained room/batch history.
 Result logging does not extend business room retention. No missing record proves
-that a cabinet did not act; the server cannot manufacture an absent intact entry
-or a not-reported game reason.
+that a cabinet did not act. The separately authorized bounded reunion feature
+can synthesize an intact team only from exact retained local roster evidence and
+two eligible incoming entries; diagnostics cannot supply missing identity or a
+not-reported game reason.
 
 ## Operator export request
 

@@ -1565,12 +1565,81 @@ CrossWorldTeamRooms stays off, paired teams never get CPU fill).
   whose room was dropped as a no-show, or whose room failed (left within `RoomFailSeconds`), is kept off other servers for that long. The
   memory is per cab (serial + public address) on the team's home server. It stops exporting, hosting and reserving the team in cross-server
   rooms only. The team still matches on its own server at once and keeps searching, so nobody waits longer. Log line: `TEAM-HOLD`.
-- **A broken team's first cab waits a moment for its teammate** (`PairReentryHoldSeconds`, default 6 in config, 0 = off): when a cab that
-  was just on a human team in its last room (same side as another human, within `ContinuePairWindow`) searches alone with the game's CPU
-  partner and its teammate has not entered yet, it is not placed in a room for up to that many seconds, so a paired teammate is not given a
-  CPU partner while the other half of the team is still on its way. The hold ends the moment the teammate enters or when the time is up
-  (whichever comes first); then matching is as before. It never cancels the search, never exports it to other servers while held, and
-  does not touch all-human searches. Log lines: `PAIR-HOLD` (started) and `PAIR-HOLD-END` (teammate entered, or no teammate in time).
+- **Legacy broken-team hold remains unchanged** (`OnlineMatching.PairReentryHoldSeconds`, default **6**, 0 = off): the first CPU-partner
+  entry waits out matching/export until its previous teammate enters or the hold expires. It does not reconstruct the pair or prevent the
+  existing CPU-partner cancellation timer. This is the unchanged behavior with the experimental flag below off.
+- **Experimental local reunion, default OFF** (`OnlineMatching.PairReunionEnabled: false`,
+  `OnlineMatching.PairReunionWindowSeconds: 15`): only when explicitly enabled, two members of one previous **intact human team entry** each re-enter with one human and the
+  game's CPU stand-in, the first eligible entry waits for the second for at most this window. The previous room must be within
+  `ContinuePairWindow`. A shared, one-shot window starts at the **first accepted re-entry**, not at a later poll/retry. During the eligible
+  hold there is no matching, federation export, or `CpuPartnerCancelSeconds` cancellation. Ordinary matching/stale timeouts still apply.
+  At expiry, existing policy resumes immediately (including the original CPU-partner cancellation deadline, not another five seconds).
+  Cancelling either side, replacing an attempt, changing node/identity, or becoming ineligible consumes that previous team's opportunity.
+  Same-attempt retries do not restart it. All-human/intact duo requests keep their existing behavior.
+  - Reunion requires both accepted entries queued on the **same local server**, exact previous room/team/node/pilot and cabinet descriptors,
+    known source ownership where recorded, and current eligibility. Opponents, two solos placed on one side, unknown/remote-only identities,
+    changed nodes/cards/cabinets, reserved/assigned/stale/quarantined/benched/netcode-refused entries are never reunited. Current world/key,
+    custom room, store scope, region/connection filters, blacklists, netcode and hook/relay compatibility still have to agree.
+    No names, timing proximity or IP-only heuristic establishes teammate identity.
+  - Two eligible entries become a new all-human Unit and a cloned ordinary intact-duo ticket with both original human clients/players;
+    CPU groups are removed, not filled. Both pollers receive the same room and their **own** apply IDs. Per-node source bindings and
+    cancel/apply guards survive synthesis; a current cancel of either waiting member cancels the whole team. No private CPU/relay guard
+    or unrelated setting is relaxed.
+  - **Cross-server matching stays on the existing protocol.** A previous room hosted by another server works when the intact pair's two
+    identities were known locally. The reunited pair exports/reserves/commits as a normal human duo, using existing signed descriptors,
+    capabilities and wire fields; stock peers need no reunion support. Partners whose new entries reach different homes are **not**
+    reconstructed across homes: the first hold expires and each follows existing policy. There are no remote operator writes or new
+    federation messages. Retained metadata is bounded, process-local and lost on restart; unknown/expired history fails closed.
+  - `PAIR-DIAG` `event: reunion` reports `holding`, `reunited`, `expired`, `ineligible` or `incompatible` using private-safe opaque tags and
+    the existing stream rate cap. It does not explain the game-side pair breakup or prove a real cabinet accepted the reconstructed roster.
+
+### Controlled reunion test: feasibility and rollback
+
+**Game acceptance is UNVERIFIED.** The server can encode a different partner in a CheckMatching roster, but this does not prove a cabinet
+that entered a team mode with CPU `"N"` will accept a human replacement. `Proto/Match.cs` defines only the entry client/groups and response
+room/apply/client-group fields; `MatchingQueueCommandHandlers.cs` serializes them. Normal world-5 pairing instead starts with two solo
+partner-search entries, returns a two-human group-0 room, then expects P2P pairing and a leader's new team entry (see "Online tag" above).
+The experiment does **not** drive that game-side transition. Existing `PlaceCpuPartnerTeams` prior art preserves the submitted CPU partner;
+it is not evidence that replacement works. No game/hook source is present here to prove the missing transition.
+
+For an explicitly authorized **Virginia-only** controlled test, change only:
+
+```json
+"PairReunionEnabled": true,
+"PairReunionWindowSeconds": 15
+```
+
+These are members of `OnlineMatching`. Do **not** set legacy `PairReentryHoldSeconds` to 15 as a standalone fix; its default stays 6.
+Absent new keys means false/15 and requires no config-file change for a disabled installation. Startup emits one identity-free
+`PAIR-REUNION-CONFIG enabled=... window_s=... legacy_hold_s=... cpu_partner_cancel_s=...` INFO line. The selected config must be loaded
+by an idle-gated matchmaker restart; an edited file alone is not activation evidence. Preserve all private human-only/relay/auth guards,
+unrelated config bytes and other servers. This source/document is not permission to deploy outside the separately approved operation.
+
+Minimum experiment and acceptance criteria:
+
+1. Establish an intact two-human team and a completed room. Both subsequent CPU-partner entries must reach this same local server.
+   Repeat with a 7.6-second and a 9.0-second stagger; include an intact-duo control.
+2. Observe `reunion/holding`, `reunion/reunited`, then ordinary `room-assigned` with four humans and the intended two on the same side.
+   These establish server decisions only. `prior_pair` links the opportunity; the reunited event's ordinary `pair` tag links assignment,
+   fetch and result events within this boot.
+3. Require both distinct cabinets' `reunion-fetch/room-return-prepared` events and `both-room-fetch-requests`. This means both requests
+   reached the server and room responses were prepared, **not** proof the responses arrived or the game accepted the replacement.
+4. On both actual cabinets verify the human partner, correct teams, successful battle load/play and return from results without a hang.
+   Correlate fresh result observations for both local members in that room, with human same-side partner links. Result diagnostics are
+   incoming claims, not persistence acknowledgements or independent proof of a completed battle. Keep visual/operator confirmation and
+   server evidence separate. A room commit, either fetch, practice traffic, or missing no-show alone is **not success**.
+5. Also check >15-second expiry, explicit cancel, and a cross-server opponent with an unchanged peer. Partners entering different homes
+   must not reunite. The stock federation harness proves server transport compatibility, not real-game acceptance.
+
+`reunion-room-end/no-show` explicitly identifies a no-show decision for a reconstructed local unit. With relay off, ordinary team
+no-show logic can count a leader fetch for the unit; absence of this event does not establish that the other cabinet fetched or played.
+Diagnostics are bounded/best-effort: a missing line may be suppression or sink failure, never proof of cabinet behavior.
+
+Rollback: set **only** `OnlineMatching.PairReunionEnabled` to `false` (or restore the exact backed-up config), wait for idle and restart
+the matchmaker through the approved operation. Verify startup `enabled=False`, retained legacy hold 6 and unchanged CPU-cancel policy.
+Do not force a restart or change other servers. Disabling restores legacy matching/CPU-cancellation behavior; no state/wire migration
+is needed. If the game rejects replacement, leave the feature off: separately investigate an explicit Client/hook-supported transition
+back into normal partner search/P2P pairing followed by a genuine leader team entry, rather than relabelling a rejected CPU roster.
 
 ## Post-result pair diagnostics
 

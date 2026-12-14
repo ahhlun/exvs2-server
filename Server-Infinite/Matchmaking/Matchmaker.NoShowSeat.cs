@@ -145,6 +145,7 @@ public sealed partial class Matchmaker
         var roomId = room.RoomId;
         tr.NoShowDone = true;
         NoShowRoomCount++;
+        foreach (var u in units) DiagReunionNoShow(u, now);
         var back = units.Where(u => !absentUnits.Contains(u)).SelectMany(u => u.NodeIds).Distinct().OrderBy(n => n).ToList();
         Log?.Invoke($"NO-SHOW room={roomId} {tr.WorldName}{(room.FedOffer != null ? " (cross-server, hosted here)" : "")} age={now - room.At:0.#}s " +
                     $"seats=[{string.Join(",", absentNodes.Distinct())}] {why}: room dropped; local cabs [{string.Join(",", back)}] search again first");
@@ -273,6 +274,7 @@ public sealed partial class Matchmaker
     {
         if (u == null || u.Room == null || u.Room.RoomId != room.RoomId) return false;
         NoShowRoomCount++;
+        DiagReunionNoShow(u, now);
         Log?.Invoke($"NO-SHOW room={room.RoomId} (home): the host dropped the room{(noShow ? "; this seat is the one that did not show up" : "")}");
         NoteRoomOutcome(room.RoomId, "noshow", now);   // [2026-12-10 room outcome] the host dropped the room: a seat never showed up
         foreach (var am in u.AmIds) if (am != 0) _lastRoomByAm[am] = room.RoomId;

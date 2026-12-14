@@ -419,6 +419,8 @@ try
             logger.LogWarning("NetcodeCheck.MinClientVersion '{Value}' is not a version like 0.1.0-pre.12; no minimum Client version is enforced", cfg.NetcodeCheck.MinClientVersion);
         else if (!string.IsNullOrWhiteSpace(cfg.NetcodeCheck.MinClientVersion))
             logger.LogInformation("NetcodeCheck.MinClientVersion: Clients below {Min} are refused", cfg.NetcodeCheck.MinClientVersion.Trim());
+        logger.LogInformation("PAIR-REUNION-CONFIG enabled={Enabled} window_s={WindowSeconds} legacy_hold_s={LegacyHoldSeconds} cpu_partner_cancel_s={CpuCancelSeconds}",
+            mm.PairReunionEnabled, mm.PairReunionWindowSeconds, mm.PairReentryHoldSeconds, mm.CpuPartnerCancelSeconds);
         return new ServerInfinite.Matchmaking.Matchmaker(fill, mm.AllowPartialRooms,
             mm.SoftAttributeWaitSeconds, mm.ShuffleSeed)
         {
@@ -546,6 +548,8 @@ try
             RelayUnsupportedRememberSeconds = mm.RelayUnsupportedRememberSeconds,   // [2026-12-10 relay support]
             TeamCrossHoldSeconds = mm.TeamCrossHoldSeconds,                         // [2026-12-10 team hold]
             PairReentryHoldSeconds = mm.PairReentryHoldSeconds,                     // [2026-12-12 pair re-entry hold]
+            PairReunionEnabled = mm.PairReunionEnabled,
+            PairReunionWindowSeconds = mm.PairReunionWindowSeconds,
         };
     });
     // exvs2-lobbies 2026-11-17: structured match events (JSON lines through a background writer), StructuredLog.*
