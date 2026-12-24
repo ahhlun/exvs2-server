@@ -62,6 +62,7 @@ public sealed class RelayService : BackgroundService
             MaxSessions = Math.Max(16, r.MaxSessions), SessionMaxSeconds = Math.Clamp(r.SessionMaxSeconds, 120, 7200),
             PacketsPerSecondPerLeg = Math.Max(30, r.PacketsPerSecondPerLeg), BytesPerSecondPerLeg = Math.Max(8192, r.BytesPerSecondPerLeg),
             ForwardData = r.ForwardData,
+            OneOnOneStartFail = r.OneOnOneStartFail,
             // signaling only: seats are never told to start on the relay before trying direct / hole punch
             PredictFirst = r.ForwardData && r.RelayFirstPrediction, Log = r.LogSessions ? log : null,
             PunchEnabled = r.HolePunch, ProbePort = r.HolePunch && r.ProbePort is > 0 and < 65536 && r.ProbePort != r.Port ? r.ProbePort : 0,

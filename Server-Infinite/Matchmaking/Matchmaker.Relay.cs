@@ -55,22 +55,39 @@ public sealed partial class Matchmaker
     /// </summary>
     public Dictionary<string, JsonObject>? RelayForCommit(CrossProposal pr, Func<string, bool> homeSupportsRelay, double now)
     {
-        if (Relay is not { CanHost: true } hub || pr.Homes.Count == 0 || !pr.Homes.Keys.All(homeSupportsRelay)) return null;
+        var start = pr.World == 20 && pr.CustomRoomId == 0 && pr.Homes.Count == 1 && pr.Clients.Count == 2 && pr.Clients.All(c => Unit.IsHuman(c.Client))
+            ? BeginStart(pr.RoomId, now, true, pr.Homes.Keys.Single(), pr.OfferId) : null;
+        var mode = Relay == null ? "off" : Relay.ForwardData ? "forward" : "signal";
+        Dictionary<string, JsonObject>? Skip(string reason) { start?.Relay(reason, mode); return null; }
+        if (Relay == null) return Skip("disabled");
+        if (Relay is not { CanHost: true } hub) return Skip("no-endpoint");
+        if (pr.Homes.Count == 0 || !pr.Homes.Keys.All(homeSupportsRelay)) return Skip("unsupported-home");
         var homeOf = new Dictionary<uint, string>();
         foreach (var u in pr.Remote)
             if (u.Remote is { } r)
                 foreach (var c in u.Clients) homeOf[c.NodeId] = r.Home;
-        if (!hub.EnsureHosted(pr.RoomId, RelayMembers(pr.Clients), now)) return null;
+        if (!hub.EnsureHosted(pr.RoomId, RelayMembers(pr.Clients), now, start)) return Skip("session-failed");
         var parts = new Dictionary<string, JsonObject>();
         foreach (var home in pr.Homes.Keys)
             if (hub.ExportFor(pr.RoomId, node => homeOf.TryGetValue(node, out var h) && h == home) is { } x) parts[home] = x;
-        return parts.Count == pr.Homes.Count ? parts : null;
+        if (parts.Count != pr.Homes.Count) return Skip("export-failed");
+        start?.Relay("exported", mode);
+        return parts;
     }
 
     /// <summary>Home side: the host's relay part for our seats of a cross-server room (ignored when relay is off here).</summary>
-    public void RelayAdopt(uint roomId, JsonObject part, double now)
+    public string RelayAdopt(uint roomId, JsonObject part, double now)
     {
-        try { Relay?.Adopt(roomId, part, now); } catch (Exception) { }
+        if (Relay == null) return "disabled";
+        try
+        {
+            Relay.Adopt(roomId, part, now, out var reason);
+            return reason;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or FormatException or OverflowException or System.Text.Json.JsonException)
+        {
+            return "invalid-fields";
+        }
     }
 
     /// <summary>GET /tag/relay/{pilotId}: the relay grant for this card's seat in its current room, or null.</summary>

@@ -12,7 +12,7 @@ public sealed record PartnerRoom(uint RoomId, uint World, string Mode, double Ag
 public sealed record PartnerQuery(int Block, uint Pilot, PartnerRoom? Room);
 
 /// <summary>[2026-11-22 batch] A drop to tell the other servers of a cross-server room (or a partner room's holder).</summary>
-public sealed record DropNotice(string To, uint RoomId, IReadOnlyList<string> PilotKeys, string? FirstDropPk = null);
+public sealed record DropNotice(string To, uint RoomId, IReadOnlyList<string> PilotKeys, string? FirstDropPk = null, string? Cause = null);
 
 /// <summary>
 /// [2026-11-22 batch] Cross-server team partners and drops.
@@ -229,7 +229,7 @@ public sealed partial class Matchmaker
             {
                 if (!cr.Seats.Any(s => s.PilotKey == reporterPk)) return false;
                 if (MarkDrop(cr, cr.Seats.Where(s => s.PilotKey is not null && pks.Contains(s.PilotKey)), now, "report"))
-                    QueueDrop(cr, null);
+                    QueueDrop(cr, null, "report");
                 return true;
             }
             // a room a peer holds for one of our cards: mark our copy and tell the holder
@@ -251,11 +251,11 @@ public sealed partial class Matchmaker
         if (!_curRooms.TryGetValue(roomId, out var cr)) return;
         var seats = cr.Seats.Where(s => s.NodeId == nodeId && s.Human && !s.Foreign).ToList();
         if (seats.Count == 0) return;
-        if (MarkDrop(cr, seats, now, $"cancel-after-match node={nodeId}")) QueueDrop(cr, null);
+        if (MarkDrop(cr, seats, now, $"cancel-after-match node={nodeId}")) QueueDrop(cr, null, "cancel");
     }
 
     /// <summary>A peer of the room says these seats dropped (only a server with a seat in the room, or its host).</summary>
-    public bool ApplyPeerDrop(string from, int fromBlock, uint roomId, IReadOnlyCollection<string> pks, double now, string? firstDropPk = null)
+    public bool ApplyPeerDrop(string from, int fromBlock, uint roomId, IReadOnlyCollection<string> pks, double now, string? firstDropPk = null, string? cause = null)
     {
         var keys = pks.Where(Hex16).Distinct().Take(8).ToList();
         var hint = Hex16(firstDropPk) ? firstDropPk : null;
@@ -265,8 +265,9 @@ public sealed partial class Matchmaker
             if (RetryRoomView(roomId, now) is { } cr && (cr.Host == from || cr.Seats.Any(s => s.Home == from) ||
                 fromBlock > 0 && cr.Seats.Any(s => !s.Foreign && s.AmId / (uint)PilotId.Block == (uint)fromBlock && IsPeerCard(s.AmId))))
             {
-                if (MarkDrop(cr, cr.Seats.Where(s => s.PilotKey is not null && keys.Contains(s.PilotKey)), now, $"peer {Short(from)}", hint))
-                    QueueDrop(cr, from);   // the other homes of the room too (not back to the sender)
+                var origin = cause is "report" or "cancel" ? cause : "unknown";
+                if (MarkDrop(cr, cr.Seats.Where(s => s.PilotKey is not null && keys.Contains(s.PilotKey)), now, $"peer {Short(from)}", hint, origin))
+                    QueueDrop(cr, from, origin);   // the other homes of the room too (not back to the sender)
                 return true;
             }
             var hit = false;
@@ -292,7 +293,7 @@ public sealed partial class Matchmaker
 
     /// <summary>Call under _gate. True when anything changed.</summary>
     /// <param name="firstHint">A peer's first-drop key, when it already decided who dropped first.</param>
-    private bool MarkDrop(CurRoom cr, IEnumerable<CurSeat> seats, double now, string why, string? firstHint = null)
+    private bool MarkDrop(CurRoom cr, IEnumerable<CurSeat> seats, double now, string why, string? firstHint = null, string? origin = null)
     {
         var list = seats.ToList();
         var changed = false;
@@ -316,6 +317,7 @@ public sealed partial class Matchmaker
                         .Where(j => !excluded.Contains(j)).Select(j => (i, j))).ToArray(), now, allowLatePairEvidence: true);
             }
             PairTransportRevokeRoom(cr.RoomId);
+            StartFor(cr.RoomId)?.Drop(origin != null, origin ?? (why == "report" ? "report" : "cancel"), list.Count, now);
             Relay?.Checkpoint(cr.RoomId, "drop");
             Log?.Invoke($"ROOM-DROP room={cr.RoomId} {cr.WorldName} {why} dropped={cr.Seats.Count(s => s.Dropped)}/{cr.Seats.Count(s => s.Human)} first={(cr.FirstDropPk ?? "-")}");
         }
@@ -323,14 +325,14 @@ public sealed partial class Matchmaker
     }
 
     /// <summary>Call under _gate: tell every other server with a seat in the room (and the host).</summary>
-    private void QueueDrop(CurRoom cr, string? except)
+    private void QueueDrop(CurRoom cr, string? except, string cause)
     {
         if (!FedEnabled || string.IsNullOrEmpty(FedSelfId)) return;
         foreach (var st in cr.Seats.Where(st => !st.Foreign && IsPeerCard(st.AmId))) _partnerAsked.Remove(st.AmId);
         var pks = cr.Seats.Where(s => s.Dropped && s.PilotKey is not null).Select(s => s.PilotKey!).ToList();
         var to = cr.Seats.Select(s => s.Home).Append(cr.Host)
             .Where(h => h is { Length: > 0 } && h != "self" && h != FedSelfId && h != except).Distinct().ToList();
-        foreach (var h in to) _dropOut.Add(new DropNotice(h!, cr.RoomId, pks, cr.FirstDropPk));
+        foreach (var h in to) _dropOut.Add(new DropNotice(h!, cr.RoomId, pks, cr.FirstDropPk, StartFor(cr.RoomId) != null ? cause : null));
         // (a peer card of a team here gets the room again, with the drop, on the next partner round: asked at once above)
     }
 

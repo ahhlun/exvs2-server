@@ -28,6 +28,8 @@ public class RelayConfigurations
     /// (relay-first prediction is off, whatever RelayFirstPrediction says). Pairs that can't connect directly or through a
     /// hole punch then fail instead of playing through the relay.</summary>
     public bool ForwardData { get; set; } = false;
+    /// <summary>Experimental: signal both waiting hooks after sustained, corroborated 1on1 start silence.</summary>
+    public bool OneOnOneStartFail { get; set; } = false;
     /// <summary>Start a pair on the relay at once when it can't connect directly (a seat with no public address or a
     /// carrier-grade NAT address, or both seats behind port-changing NATs). Others start direct and switch only on failure.</summary>
     public bool RelayFirstPrediction { get; set; } = true;

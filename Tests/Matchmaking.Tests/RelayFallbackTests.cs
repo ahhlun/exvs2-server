@@ -241,6 +241,114 @@ public class RelayFallbackTests
     }
 
     [Fact]
+    public void CrossServerStart_GrantDiagnosticsDistinguishMissingKeyAndExpiry()
+    {
+        var (hub, _, _) = TwoSeatRoom();
+        var mm = new Matchmaker(3, false, 0, 1) { Relay = Hub() };
+        var part = hub.ExportFor(77, _ => false)!;
+        Assert.Equal("no-seat-key", mm.RelayAdopt(77, part, 10));
+        part["expires"] = 0L;
+        Assert.Equal("expired", mm.RelayAdopt(77, part, 10));
+        part["v"] = "invalid";
+        Assert.Equal("invalid-fields", mm.RelayAdopt(77, part, 10));
+    }
+
+    [Fact]
+    public async Task CrossServerStart_OneAnonymousSummaryPerSide_ReportsFirstReadsAndOrigin()
+    {
+        var w = new FedWorld();
+        var la = w.Add("la", 101, mmTweak: mm => mm.Relay = Hub());
+        var fr = w.Add("fr", 202, mmTweak: mm => mm.Relay = Hub());
+        w.Start();
+        var a = w.Enter(la, OneOnOne, Wired());
+        var b = w.Enter(fr, OneOnOne, Wired());
+        await w.Pump();
+        var room = w.Room(la, a.Node)!.RoomId;
+        Assert.Equal(room, w.Room(fr, b.Node)!.RoomId);
+        var host = w.Servers.Single(s => s.Mm.FedCounters().Committed == 1);
+        var start = host.Mm.StartFor(room)!;
+        var ga = la.Mm.RelayGrantFor(a.Am, w.Now())!.Grant;
+        var gb = fr.Mm.RelayGrantFor(b.Am, w.Now())!.Grant;
+        var grants = new[] { ga, gb }.OrderBy(g => Kv(g)["slot"]).ToArray();
+        void Register(byte seat, uint seq, double seconds, byte flags)
+        {
+            var g = grants[seat];
+            var hello = RelayWire.Build(RelayWire.Hello, seat, RelayWire.CtrlSlot, SessionOf(g), seq, new[] { flags }, KeyOf(g));
+            Assert.Single(host.Mm.Relay!.Handle(hello, new IPEndPoint(IPAddress.Loopback, 9000 + seat), start.At + seconds));
+        }
+        Register(0, 1, 1, 0);
+        Register(1, 1, 2, 0);
+        Register(1, 2, 3, RelayWire.StartReport | RelayWire.StartTx | RelayWire.StartRx);
+        Register(0, 2, 4, RelayWire.StartReport | RelayWire.StartTx | RelayWire.StartRx);
+        w.Offset += 5;
+        Assert.True(la.Mm.NoteRoomDrop(room, Array.Empty<string>(), Matchmaker.SeatPilotKey(room, a.Am), w.Now()));
+        await w.Pump(2);
+        w.Offset += 65;
+        await w.Pump(2);
+        foreach (var server in w.Servers)
+        {
+            var line = Assert.Single(server.Log, l => l.StartsWith("ROOM-START "));
+            Assert.Contains("relay=exported mode=forward grant=adopted@", line);
+            Assert.Contains($"source={(server == la ? "local" : "peer")} cause=report named=0", line);
+            Assert.DoesNotContain("fetch=-", line);
+            Assert.DoesNotContain(room.ToString(), line);
+            Assert.DoesNotContain(Kv(ga)["key"], line);
+            Assert.DoesNotContain("203.0.", line);
+            Assert.DoesNotContain("peerFetch=-", line);
+            Assert.Contains("reg=1000/2000", line);
+            Assert.Contains("rx=4000/3000 bothRx=4000", line);
+        }
+    }
+
+    [Theory]
+    [InlineData("enabled")]
+    [InlineData("default")]
+    [InlineData("old-hook")]
+    [InlineData("one-read")]
+    [InlineData("forwarded")]
+    [InlineData("gap")]
+    [InlineData("not-waiting")]
+    [InlineData("no-adoption")]
+    [InlineData("no-home")]
+    [InlineData("home-disabled")]
+    [InlineData("ended")]
+    public void StartSignal_RequiresContinuousTwoSidedEvidenceAndNoForwarding(string scenario)
+    {
+        var h = new RelayHub(Secret, new IPEndPoint(IPAddress.Loopback, 28093))
+            { OneOnOneStartFail = scenario != "default", ForwardData = true };
+        var start = new OneOnOneStart(10, true, "peer", "offer");
+        start.Commit(10);
+        start.Fetch(10);
+        if (scenario != "no-home") start.ReceiveUpdate(new JsonObject { ["fetch"] = 5, ["enabled"] = scenario != "home-disabled" });
+        if (scenario != "no-adoption") start.Adoption("adopted", 10);
+        Assert.True(h.EnsureHosted(77, new[] { M(0, 11, "203.0.113.1"), M(1, 12, "203.0.113.2") }, 10, start));
+        var grants = new[] { h.GrantText(77, 11, 10)!, h.GrantText(77, 12, 10)! };
+        for (uint i = 1; i <= 13; ++i)
+            for (byte seat = 0; seat < 2; seat++)
+            {
+                if (scenario == "ended" && i == 9 && seat == 0) start.End(10 + i);
+                var g = grants[seat];
+                var ep = new IPEndPoint(IPAddress.Loopback, 9000 + seat);
+                byte flags = RelayWire.StartReport | RelayWire.StartTx | RelayWire.StartWaiting;
+                if (seat == 1)
+                {
+                    if (scenario == "gap" && i == 9) continue;
+                    if (scenario == "old-hook") flags = RelayWire.FlagCanPunch;
+                    if (scenario == "one-read" && i == 5) flags |= RelayWire.StartRx;
+                    if (scenario == "not-waiting") flags = RelayWire.StartReport | RelayWire.StartTx;
+                    if (scenario == "forwarded" && i == 5)
+                        Assert.Single(h.Handle(RelayWire.Build(RelayWire.Data, 1, 0, SessionOf(g), i * 2 - 1, new byte[] { 1 }, KeyOf(g)), ep, 10 + i));
+                }
+                var pkt = RelayWire.Build(RelayWire.KeepAlive, seat, RelayWire.CtrlSlot, SessionOf(g), 2 * i, new[] { flags }, KeyOf(g));
+                var ack = Assert.Single(h.Handle(pkt, ep, 10 + i)).Data;
+                var fail = (ack[RelayWire.Header + 4] & RelayWire.StartFail) != 0;
+                Assert.Equal(scenario == "enabled" && i >= 12, fail);
+                if (fail) Assert.Equal(2 * i, BinaryPrimitives.ReadUInt32BigEndian(ack.AsSpan(RelayWire.Header + 11)));
+            }
+        if (scenario == "default") Assert.Contains("candidate=12000 signal=-", start.Summary());
+    }
+
+    [Fact]
     public async Task CrossServerRoom_AHomeWithoutRelay_PlaysDirect()
     {
         var w = new FedWorld();
@@ -253,6 +361,10 @@ public class RelayFallbackTests
         Assert.NotNull(w.Room(la, a.Node)); Assert.NotNull(w.Room(fr, b.Node));
         Assert.Null(la.Mm.RelayGrantFor(a.Am, w.Now()));
         Assert.Null(fr.Mm.RelayGrantFor(b.Am, w.Now()));
+        w.Offset += 66;
+        await w.Pump(2);
+        foreach (var s in w.Servers)
+            Assert.Contains(s.Log, l => l.StartsWith("ROOM-START ") && l.Contains("relay=unsupported-home") && l.Contains("grant=absent"));
     }
 
     // ---------------- bench hook ----------------

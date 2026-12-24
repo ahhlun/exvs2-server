@@ -805,6 +805,7 @@ public sealed partial class Matchmaker
             }
             foreach (var u in p.Remote) { CurNoteRemote(u, room, p.WorldName); _remote.Remove((u.Remote!.Home, u.Remote.TicketId)); }
             p.State = "committed";
+            StartFor(p.RoomId)?.Commit(now);
             p.DecidedAt = now;
             FedCommitted++;
             if (InStoreWorlds.Contains(p.World) && p.Local.Concat(p.Remote).FirstOrDefault()?.ShopTag is { } shop)
@@ -913,6 +914,8 @@ public sealed partial class Matchmaker
             u.Room = room;
             RememberRoom(u, room);
             _homeCommits[(offerId, ticketId)] = (roomId, ticketId, now, room, hostId);
+            if (u.World == 20 && u.CustomRoomId == 0 && room.Humans == 2 && list.Count == 2)
+                BeginStart(roomId, now, false, hostId, offerId)?.Commit(now);
             FedHomeCommits++;
             Log?.Invoke($"XMATCH room={roomId} {u.WorldName} committed (home) host={Short(hostId)} offer={offerId[..8]} nodes=[{string.Join(",", u.NodeIds)}]");
             return true;

@@ -2614,7 +2614,11 @@ public sealed partial class Matchmaker
     private void NoteFetch(uint roomId, uint node, double now)
     {
         if (!_rooms.TryGetValue(roomId, out var tr) || tr.Fetched.ContainsKey(node)) return;
-        if (tr.Humans.Any(h => h.NodeId == node)) tr.Fetched[node] = now;
+        if (tr.Humans.Any(h => h.NodeId == node))
+        {
+            tr.Fetched[node] = now;
+            StartFor(roomId)?.Fetch(now);
+        }
     }
 
     private string FetchText(RoomTrack tr, uint node) =>
@@ -2626,6 +2630,7 @@ public sealed partial class Matchmaker
         if (!_rooms.TryGetValue(roomId, out var tr) || tr.Ended.ContainsKey(node)) return;
         if (!tr.Humans.Any(h => h.NodeId == node)) return;
         DiagSeatEnd(tr, node, now, reason);
+        StartFor(roomId)?.End(now);
         tr.Ended[node] = (now, reason);
         BenchNoteEnd(tr, node, now, reason);   // [2026-12-07 repeat-failure bench]
         EvRoomEnd(roomId, tr.Humans.First(h => h.NodeId == node), now - tr.Room.At, tr.Fetched.ContainsKey(node), reason);

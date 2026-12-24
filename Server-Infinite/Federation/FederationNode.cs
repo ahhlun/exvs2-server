@@ -715,6 +715,11 @@ public sealed class FederationNode
         if ((double?)o["rttMs"] is double rr && rr is > 0 and < 5000) p.ReportedRttMs = rr;
         if (!SharedQueues || !p.Compatible) return gone;
         lock (p) { if (seq <= p.LastSeqIn) return gone; p.LastSeqIn = seq; }
+        if (o["starts"] is JsonArray starts)
+            foreach (var update in starts.Take(16).OfType<JsonObject>())
+                if (update["room"] is JsonValue r && r.TryGetValue<uint>(out var room) &&
+                    _mm.StartFor(room) is { } start && start.Peer == p.ServerId && start.Offer == Str(update["offer"]))
+                    start.ReceiveUpdate(update);
         var list = new List<FedTicketIn>();
         foreach (var t in (o["tickets"] as JsonArray ?? new JsonArray()).Take(400))
         {
@@ -779,7 +784,9 @@ public sealed class FederationNode
             arr.Add(o);
         }
         p.TicketsOut += arr.Count;
-        return new JsonObject { ["seq"] = Interlocked.Increment(ref _seq), ["rttMs"] = p.HopRttMs, ["tickets"] = arr };
+        var batch = new JsonObject { ["seq"] = Interlocked.Increment(ref _seq), ["rttMs"] = p.HopRttMs, ["tickets"] = arr };
+        if (_mm.StartUpdates(p.ServerId) is { } starts) batch["starts"] = starts;
+        return batch;
     }
 
     /// <summary>
@@ -958,10 +965,23 @@ public sealed class FederationNode
         if (verified != null && took && seats > 0) _watch?.RecordNow(verified);   // [fed-release] on disk before the host hears "taken"
         // [2026-11-20 current room] only a commit that seated our tickets makes the sender this room's host here
         if (took && seats > 0) _mm.CurSetSeats(roomId, p.ServerId, SeatsFrom(o["seats"] as JsonArray));
-        if (took && seats > 0 && o["relay"] is JsonObject relayPart) _mm.RelayAdopt(roomId, relayPart, _clock());   // [2026-12-09 relay fallback]
+        var response = new JsonObject { ["answers"] = answers };
+        if (took && seats > 0)
+        {
+            var result = o["relay"] is JsonObject part ? _mm.RelayAdopt(roomId, part, _clock()) : "absent";
+            if (_mm.StartFor(roomId) is { Host: false } start)
+            {
+                var status = Str(o["startRelay"]);
+                var mode = Str(o["startMode"]);
+                start.Relay(status is "exported" or "disabled" or "no-endpoint" or "unsupported-home" or "session-failed" or "export-failed" ? status : "unknown",
+                    mode is "off" or "signal" or "forward" ? mode : "unknown");
+                start.Adoption(result, _clock());
+                response["startGrant"] = result;
+            }
+        }
         _resolveTries.TryRemove(offer, out _);
         p.Commits++;
-        return new JsonObject { ["answers"] = answers };
+        return response;
     }
 
     private static FailedPairAvoidance[] ReadFailedPairAvoidances(JsonArray? array) =>
@@ -1283,6 +1303,7 @@ public sealed class FederationNode
         await Isolated("bans", () => BansAsync(ct), ct);
         if (!SharedQueues) return;
         var now = _clock();
+        _mm.FlushStarts(now);
         // [2026-12-08 refusing peer] a peer in push backoff is skipped, so one that refuses us (403) or hangs until the
         // request timeout no longer holds up every round for the peers that answer
         var pushes = Peers.Where(p => p.Enabled && p.Compatible && now >= p.NextPushAt)
@@ -1360,6 +1381,7 @@ public sealed class FederationNode
             if (p is null || !p.Enabled || p.PartnersOffUntil > _clock()) return;
             var body = new JsonObject { ["roomId"] = n.RoomId, ["pks"] = new JsonArray(n.PilotKeys.Select(k => (JsonNode)JsonValue.Create(k)!).ToArray()) };
             if (n.FirstDropPk is { Length: 16 } fp) body["firstPk"] = fp;
+            if (n.Cause != null) body["cause"] = n.Cause;
             for (var i = 0; i < 2; i++)
             {
                 var (ok, reply, _) = await CallAsync(p, "/drop", body, _cfg.RequestTimeoutMs, ct);
@@ -1425,7 +1447,7 @@ public sealed class FederationNode
         var pks = (o["pks"] as JsonArray ?? new JsonArray()).Take(8).Select(x => { try { return (string?)x ?? ""; } catch (Exception) { return ""; } }).ToList();
         string? firstPk = null;
         try { firstPk = (string?)o["firstPk"]; } catch (Exception) { firstPk = null; }
-        return new JsonObject { ["ok"] = roomId != 0 && _mm.ApplyPeerDrop(p.ServerId, p.Descriptor?.WireBlock ?? 0, roomId, pks, _clock(), firstPk) };
+        return new JsonObject { ["ok"] = roomId != 0 && _mm.ApplyPeerDrop(p.ServerId, p.Descriptor?.WireBlock ?? 0, roomId, pks, _clock(), firstPk, Str(o["cause"])) };
     }
 
     /// <summary>[2026-12-06 room data] Shared post-match reports and live numbers to the other servers of each room.</summary>
@@ -1686,6 +1708,7 @@ public sealed class FederationNode
         var seats = SeatsTo(_mm.ProposalSeats(pr.OfferId, _clock()));   // [2026-11-20 current room] older homes ignore it
         // [2026-12-09 relay fallback] only when every home supports it; older homes get no relay part (direct play)
         var relay = _mm.RelayForCommit(pr, id => Peer(id)?.Descriptor?.Caps.Contains(FedCaps2.Relay) == true, _clock());
+        var start = _mm.StartFor(pr.RoomId);
         var deadline = _clock() + _cfg.CommitTimeoutMs / 1000.0;
         var pending = homes.ToList();
         var failed = new List<string>();
@@ -1701,9 +1724,16 @@ public sealed class FederationNode
                     ["seats"] = seats.DeepClone(),
                 };
                 if (relay != null && relay.TryGetValue(h!.ServerId, out var rp)) body["relay"] = rp.DeepClone();
+                if (start != null) { body["startRelay"] = start.RelayStatus; body["startMode"] = start.Mode; }
                 var left = Math.Max(200, (int)((deadline - _clock()) * 1000));
                 var (ok, reply, err) = await CallAsync(h, "/commit", body, Math.Min(_cfg.RequestTimeoutMs, left), ct);
                 var all = ok && pr.Homes[h.ServerId].All(t => (bool?)reply?["answers"]?[t] == true);
+                if (all && start != null)
+                {
+                    var grant = Str(reply?["startGrant"]);
+                    start.Adoption(grant is "adopted" or "absent" or "disabled" or "invalid-header" or "expired" or "invalid-seat" or
+                        "invalid-key" or "host-conflict" or "no-seat-key" or "invalid-fields" ? grant : "unknown", _clock());
+                }
                 var refused = ok ? pr.Homes[h.ServerId].Where(t => (bool?)reply?["answers"]?[t] != true).ToList() : new List<string>();
                 return (h, ok, all, err, refused);
             }));

@@ -45,6 +45,48 @@ Old servers (no `/tag/relay`), old Clients and old hooks all mean direct play.
 | `PunchDelayMs` | `150` | Both cabs punch this long after the relay's go. |
 | `Ipv6Signal` | `true` | Pass IPv6 candidates between the cabs of a room whose hooks have `Ipv6Direct=1` (others are not affected). The server needs no IPv6 address. |
 
+## Federated Fes 1on1 starts
+
+Public world 20 with two humans gets one `ROOM-START` summary per participating
+server on the first federation tick after 65 seconds. No room, player, peer or
+session identifiers, addresses or keys are printed. The matchmaker retains at
+most `CurrentRoomMax` pending summaries. A missing value (`-` or `unknown`) is
+not proof of failure. Older servers and hooks continue to work with fewer fields.
+
+* `commit`, `fetch`, `end` and `drop` are local elapsed milliseconds from
+  relay planning (host) or accepting the commit (home); `peerFetch` uses the
+  peer's own origin. `source=local|peer` distinguishes receipt from `cause=report|cancel|unknown`.
+  `named=0` means no seat was attributed in the first notice, not no connectivity.
+* `relay` says whether export was possible, `mode` is the host's forwarding
+  policy, and `grant` is home adoption and its time (acknowledgement time on the
+  host). Adoption does not prove the Client installed a grant.
+* `reg`, `report`, `tx` and `rx` are first observations for each slot on the
+  host clock. `bothRx` is when both hooks had reported a game read. These are
+  upper bounds, not exact packet times. `forwarded` is first DATA forwarded by
+  the relay, not proof of delivery. Changed measurements ride up to two existing
+  signed ticket exchanges, scoped to the committed peer, room and offer.
+* The host asks for these observations with registration ACK flag 4. Supporting
+  hooks reply approximately once a second until both sides have traffic or the
+  window closes: 4 = report, 8 = sent, 16 = game read, 32 = actively sending
+  during connection wait. Probes and control ACKs are not game reads.
+
+`CardServerConfig.Relay.OneOnOneStartFail` defaults to **false**. Leave it off
+to measure `candidate` without changing game waits. The experimental candidate
+requires both homes to confirm fetch, successful grant adoption, both seats
+registered and reporting active waits continuously for 10 seconds, no reported
+game reads and no forwarded DATA. Missing reports do not count as silence.
+Only with both servers opted in can `signal` be set: ACK flag 64 echoes the
+current registration sequence in four extra bytes. The hook rechecks freshness,
+local traffic and the connection wait before using the existing guarded failure
+path. It does not report a dead opponent. No game timeouts, forwarding, queue
+or penalty settings are changed. This does not cover an absent grant or hook.
+
+Before enabling, compare successful and failed starts by route and forwarding
+mode. Check high-percentile fetch, registration and `bothRx` delays and whether
+any candidate later receives game traffic. A recovering candidate is a reason
+to keep observation-only mode. Reverting the switch on either server disables
+this path for new rooms after restart.
+
 ## IPv6 direct (hook `Ipv6Direct=1`)
 
 A cab with a usable global IPv6 address (not Teredo or 6to4) opens a second, IPv6 socket in the game process on the

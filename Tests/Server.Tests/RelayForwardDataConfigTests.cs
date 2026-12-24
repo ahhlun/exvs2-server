@@ -48,6 +48,15 @@ public class RelayForwardDataConfigTests
     }
 
     [Fact]
+    public void StartFailure_RequiresExplicitOptInAndDoesNotEnableForwarding()
+    {
+        Assert.False(Create(new RelayConfigurations())!.OneOnOneStartFail);
+        var hub = Create(new RelayConfigurations { OneOnOneStartFail = true })!;
+        Assert.True(hub.OneOnOneStartFail);
+        Assert.False(hub.ForwardData);
+    }
+
+    [Fact]
     public void RelayDisabled_StillMeansNoHub()
     {
         Assert.Null(Create(new RelayConfigurations { Enabled = false, ForwardData = false }));

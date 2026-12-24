@@ -33,6 +33,8 @@ public static class RelayWire
     /// u16 port | u32 mask of the seats whose V6_GO it already holds (Hello6Length bytes in all). Older hooks send 0 or
     /// 1 byte and older relays read only the first byte, so either side can be older.</summary>
     public const int FlagCanPunch = 1, FlagHasV6 = 2, Hello6Length = 23;
+    // Negotiated in the existing registration flags. StartFail is ACK-only.
+    public const byte StartReport = 4, StartTx = 8, StartRx = 16, StartWaiting = 32, StartFail = 64;
     /// <summary>V6_GO (relay to cab, signed with the receiver's key): both seats of a pair have an IPv6 candidate, so they
     /// check the IPv6 path to each other at the same moment. Payload: peer slot | flags (0) | u16 delay ms |
     /// 16-byte peer IPv6 address | u16 peer port | u32 go id | 16-byte pair key XOR pad (same pad as PUNCH_GO).

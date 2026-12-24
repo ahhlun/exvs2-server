@@ -44,6 +44,7 @@ public sealed class RelayHub
     /// <summary>[2026-12-11] Relay.ForwardData: false = signaling only; relayed game datagrams (DATA) are dropped, while
     /// HELLO/KEEPALIVE, punch coordination, probes, IPv6 exchange, DEAD reports and BYE keep working.</summary>
     public bool ForwardData { get; init; } = false;
+    public bool OneOnOneStartFail { get; init; }
     public bool PredictFirst { get; init; } = true;
     /// <summary>Coordinate hole punches (Relay.HolePunch) for cabs that say they can.</summary>
     public bool PunchEnabled { get; init; } = true;
@@ -125,6 +126,7 @@ public sealed class RelayHub
         public uint V6Seats;
         public HashSet<(int A, int B)> V6Pairs = new();
         public int CheckpointRank;
+        public OneOnOneStart? Start;
         /// <summary>[fast room fail] dead seat -> mask of the seats that reported it.</summary>
         public uint[] DeadBy = new uint[RelayWire.MaxSlots];
         /// <summary>[2026-12-13] Seats a cab only passed on as dead (peer-said): not counted as reporters.</summary>
@@ -170,6 +172,9 @@ public sealed class RelayHub
 
     /// <summary>Host side: the relay session of a room (created on first call; later calls return the same).</summary>
     public bool EnsureHosted(uint roomId, IReadOnlyList<RelayMember> members, double now)
+        => EnsureHosted(roomId, members, now, null);
+
+    internal bool EnsureHosted(uint roomId, IReadOnlyList<RelayMember> members, double now, OneOnOneStart? start)
     {
         if (!CanHost || members.Count < 2 || members.Any(m => m.Slot < 0 || m.Slot >= RelayWire.MaxSlots)) return false;
         lock (_gate)
@@ -179,7 +184,7 @@ public sealed class RelayHub
             var r = new Room
             {
                 RoomId = roomId, Hosted = true, Created = now, Expires = now + SessionMaxSeconds, ExpiresUnix = _unix() + SessionMaxSeconds,
-                Endpoint = $"{Public!.Address}:{Public.Port}", Members = members.OrderBy(m => m.Slot).ToArray(),
+                Endpoint = $"{Public!.Address}:{Public.Port}", Members = members.OrderBy(m => m.Slot).ToArray(), Start = start,
             };
             do r.Session = BinaryPrimitives.ReadUInt64BigEndian(RandomNumberGenerator.GetBytes(8)); while (r.Session == 0 || _bySession.ContainsKey(r.Session));
             foreach (var m in r.Members)
@@ -250,7 +255,11 @@ public sealed class RelayHub
 
     /// <summary>Home side: keep the host's relay info for this room's own seats. Bad or partial info is ignored (direct play).</summary>
     public bool Adopt(uint roomId, JsonObject o, double now)
+        => Adopt(roomId, o, now, out _);
+
+    internal bool Adopt(uint roomId, JsonObject o, double now, out string reason)
     {
+        reason = "invalid-header";
         if ((int?)o["v"] != 1 || (string?)o["endpoint"] is not { } ep || !IPEndPoint.TryParse(ep, out var iep) ||
             iep.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork || iep.Port == 0 ||
             !ulong.TryParse((string?)o["session"], System.Globalization.NumberStyles.HexNumber, null, out var session) || session == 0 ||
@@ -258,18 +267,19 @@ public sealed class RelayHub
             return false;
         var exp = (long?)o["expires"] ?? 0;
         var nowU = _unix();
-        if (exp <= nowU) return false;
+        if (exp <= nowU) { reason = "expired"; return false; }
         var r = new Room { RoomId = roomId, Session = session, Hosted = false, Created = now, Endpoint = $"{iep.Address}:{iep.Port}" };
         r.ExpiresUnix = Math.Min(exp, nowU + SessionMaxSeconds);
         r.Expires = now + (r.ExpiresUnix - nowU);
         var members = new List<RelayMember>();
+        reason = "invalid-seat";
         foreach (var n in arr)
         {
             if (n is not JsonObject s || (int?)s["slot"] is not int slot || slot < 0 || slot >= RelayWire.MaxSlots || members.Any(m => m.Slot == slot)) return false;
             members.Add(new RelayMember(slot, (uint?)s["node"] ?? 0, (string?)s["gip"] ?? "", (uint?)s["gport"] ?? 0, (string?)s["lip"] ?? "", (uint?)s["lport"] ?? 0, false, false));
             if ((string?)s["key"] is { Length: 32 } k)
             {
-                try { r.Keys[slot] = Convert.FromHexString(k); } catch (FormatException) { return false; }
+                try { r.Keys[slot] = Convert.FromHexString(k); } catch (FormatException) { reason = "invalid-key"; return false; }
                 r.First[slot] = (uint?)s["first"] ?? 0;
             }
         }
@@ -277,9 +287,10 @@ public sealed class RelayHub
         lock (_gate)
         {
             Evict(now);
-            if (_rooms.TryGetValue(roomId, out var old) && old.Hosted) return false;   // never overwrite our own session
+            if (_rooms.TryGetValue(roomId, out var old) && old.Hosted) { reason = "host-conflict"; return false; }
             _rooms[roomId] = r;
         }
+        reason = r.Keys.Any(k => k != null) ? "adopted" : "no-seat-key";
         return true;
     }
 
@@ -552,13 +563,17 @@ public sealed class RelayHub
                     NoteRegistered(r, h.Src);
                     leg.CanPunch = h.PayloadLength >= 1 && (d[RelayWire.Header] & 1) != 0;   // older hooks send no flags
                     // registered | relay flags (bit 0: punches) | probe port | seats that can punch (older hooks read the first 4 bytes)
-                    Span<byte> ans = stackalloc byte[11];
+                    Span<byte> ans = stackalloc byte[15];
                     BinaryPrimitives.WriteUInt32BigEndian(ans, r.Registered);
                     ans[4] = (byte)(PunchEnabled ? 1 : 0);
+                    if (r.Start is { } start)
+                        ans[4] |= start.Observe(h.Src, h.PayloadLength > 0 ? d[RelayWire.Header] : (byte)0, now, OneOnOneStartFail, r.Registered == 3);
                     BinaryPrimitives.WriteUInt16BigEndian(ans[5..], (ushort)(PunchEnabled ? ProbePort : 0));
                     BinaryPrimitives.WriteUInt32BigEndian(ans[7..], PunchEnabled ? PunchMask(r) : 0);
+                    var fail = (ans[4] & RelayWire.StartFail) != 0;
+                    if (fail) BinaryPrimitives.WriteUInt32BigEndian(ans[11..], h.Seq);
                     outQ.Add((RelayWire.Build(h.Type == RelayWire.Hello ? RelayWire.HelloAck : RelayWire.KeepAlive, RelayWire.CtrlSlot, h.Src,
-                        r.Session, ++leg.TxSeq, ans, kSrc), from));
+                        r.Session, ++leg.TxSeq, ans[..(fail ? 15 : 11)], kSrc), from));
                     if (Ipv6Signal) V6Exchange(r, h.Src, d.Slice(RelayWire.Header, h.PayloadLength), outQ);
                     break;
                 case RelayWire.PunchReq:
@@ -605,6 +620,7 @@ public sealed class RelayHub
                     Forwarded++;
                     traffic.Forwarded++;
                     traffic.ForwardedBytes += fwd.Length;
+                    if (r.Start != null && traffic.Forwarded == 1) r.Start.Forwarded(now);
                     break;
                 case RelayWire.Dead:
                     if (h.PayloadLength < RelayWire.DeadLength)
